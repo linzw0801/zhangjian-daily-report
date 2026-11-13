@@ -8,6 +8,11 @@ on:
         required: true
         default: 'mw'
         type: string
+      weekly_summary:
+        description: '当周小结: auto(按星期自动) / 1(强制发) / 0(不发)'
+        required: false
+        default: 'auto'
+        type: string
 
 jobs:
   daily-report:
@@ -23,6 +28,7 @@ jobs:
       - name: 运行日报并写飞书
         env:
           REGION: ${{ github.event.inputs.region }}
+          WEEKLY_SUMMARY: ${{ github.event.inputs.weekly_summary == 'auto' && '' || github.event.inputs.weekly_summary }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           QQ_MAIL_PASSWORD: ${{ secrets.QQ_MAIL_PASSWORD }}

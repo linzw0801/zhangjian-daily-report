@@ -29,7 +29,8 @@ const QQ_MAIL_PASSWORD = process.env.QQ_MAIL_PASSWORD || '';
 const REGIONS = {
   gt: {
     feishuSpreadsheetToken: 'WIZxszmsCh9CKJtpcYKczPAinKc',
-    sheetIds: { ribao: 'ROl670', ios: 'ObmQcB', google: 'Wdmzbw' },
+    sheetIds: { ribao: 'ROl670', ios: 'ObmQcB', google: 'Wdmzbw', monthly: '098215' },
+    weeklyWeekday: 5, // 周报小结随周五上午的日报一起推
     dashboardSubjectPrefix: '发行数据表自用-港台', dashboardSubjectAltPrefix: null,
     adMailSubject: '杖剑港台日报',
     baseCsvTitle: '发行数据表-基础数据-发行数据表(1)',
@@ -50,7 +51,8 @@ const REGIONS = {
   },
   mw: {
     feishuSpreadsheetToken: 'ThjWsmJmIhS0xntmrnBcWcyLnog',
-    sheetIds: { ribao: 'CoTDkN', ios: 'vppnTP', google: 'iMhQNi' },
+    sheetIds: { ribao: 'CoTDkN', ios: 'vppnTP', google: 'iMhQNi', monthly: '12f743' },
+    weeklyWeekday: 4, // 周报小结随周四下午的日报一起推（时区原因提前一天）
     dashboardSubjectPrefix: '发行数据表自用-欧美', dashboardSubjectAltPrefix: '发行数据表自用-副本',
     adMailSubject: '杖剑欧美日报',
     baseCsvTitle: '发行数据表-基础数据-发行数据表(2)',
@@ -77,6 +79,7 @@ if (!QQ_MAIL_PASSWORD) { console.error('缺少 QQ_MAIL_PASSWORD'); process.exit(
 const CONFIG = {
   feishuSpreadsheetToken: C.feishuSpreadsheetToken,
   sheetIds: C.sheetIds,
+  weeklyWeekday: C.weeklyWeekday,
   imap: { user: '3059402@qq.com', password: QQ_MAIL_PASSWORD, host: 'imap.qq.com', port: 993 },
   dashboardMailFrom: 'notice@email.thinkingdata.cn',
   dashboardSubjectPrefix: C.dashboardSubjectPrefix, dashboardSubjectAltPrefix: C.dashboardSubjectAltPrefix,
@@ -344,6 +347,82 @@ async function findDateRow(sheetId, searchStr) {
   const rows = await readDateRows(sheetId, 4, 700);
   return rows[key] || null;
 }
+async function readColValues(sheetId, col, startRow, endRow) {
+  const r = await readRange(sheetId, `${col}${startRow}:${col}${endRow}`);
+  return r.rows.map((rowArr, i) => ({ row: r.row_indices[i] || (startRow + i), value: (rowArr[0] || {}).value }));
+}
+
+// ==================== 周报小结 ====================
+// 数据来源（与用户确认的口径）：
+//   月新增/月流水/完成率 = 日报表月度块「X月当前数据」行的 F/I 列，百分比取紧随其后的「目标完成率」行
+//   上周均值DAU        = Total 页签最近 7 个有数据的日期的「活跃用户」均值
+//   月发行利润          = 月度汇总页签当月行的 R 列（发行分成）
+function bjNow() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  return {
+    weekday: d.getUTCDay() === 0 ? 7 : d.getUTCDay(), // 1=周一 … 7=周日
+    year: d.getUTCFullYear(), month: d.getUTCMonth() + 1,
+    dateStr: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`,
+  };
+}
+// 飞书返回的是显示值（"5,492" / "27.74%" / "$1,217,624" / "-$1,156,183"）
+function parseSheetNum(v) {
+  if (v === null || v === undefined) return null;
+  const m = String(v).replace(/[$,]/g, '').match(/-?\d+(\.\d+)?/);
+  return m ? parseFloat(m[0]) : null;
+}
+function fmtInt(n) { return Math.abs(Math.round(n)).toLocaleString('en-US'); }
+function money(n) { return (n < 0 ? '-$' : '$') + fmtInt(n); }
+
+async function buildWeeklySummary() {
+  const bj = bjNow();
+  const m = bj.month;
+  const ribao = CONFIG.sheetIds.ribao;
+
+  // 1) 日报表月度块
+  const colB = await readColValues(ribao, 'B', 1, 130);
+  const cur = colB.find(x => String(x.value ?? '').trim() === `${m}月当前数据`);
+  if (!cur) throw new Error(`日报表未找到「${m}月当前数据」行`);
+  const pct = colB.find(x => x.row > cur.row && x.row <= cur.row + 3 && /目标完成率/.test(String(x.value ?? '')));
+  const curCell = (await readRange(ribao, `F${cur.row}:I${cur.row}`)).rows[0] || [];
+  const newUsers = parseSheetNum((curCell[0] || {}).value);
+  const revenue = parseSheetNum((curCell[3] || {}).value);
+  let newPct = null, revPct = null;
+  if (pct) {
+    const pv = (await readRange(ribao, `F${pct.row}:I${pct.row}`)).rows[0] || [];
+    newPct = parseSheetNum((pv[0] || {}).value);
+    revPct = parseSheetNum((pv[3] || {}).value);
+  }
+
+  // 2) 上周均值 DAU：Total 页签最近 7 个有数据的日期（未来行 DAU=0，自然排除）
+  const totalSheet = CONFIG.rlSheets.Total.sheetId;
+  const dauRes = await readRange(totalSheet, 'B3:D2000');
+  const days = [];
+  dauRes.rows.forEach(rowArr => {
+    const dk = excelOrStringDate((rowArr[0] || {}).value);
+    const dau = parseSheetNum((rowArr[2] || {}).value);
+    if (dk && dk <= bj.dateStr && dau && dau > 0) days.push({ dk, dau });
+  });
+  days.sort((a, b) => (a.dk < b.dk ? -1 : 1));
+  const last7 = days.slice(-7);
+  const dauAvg = last7.length ? Math.round(last7.reduce((s, x) => s + x.dau, 0) / last7.length) : null;
+
+  // 3) 月发行利润：月度汇总当月行 R 列（发行分成）
+  const mColB = await readColValues(CONFIG.sheetIds.monthly, 'B', 1, 300);
+  const mrow = mColB.find(x => String(x.value ?? '').trim() === `${bj.year}年${m}月`);
+  const profit = mrow
+    ? parseSheetNum(((await readRange(CONFIG.sheetIds.monthly, `R${mrow.row}:R${mrow.row}`)).rows[0] || [])[0]?.value)
+    : null;
+
+  const parts = [];
+  if (newUsers !== null) parts.push(`月新增${fmtInt(newUsers)}${newPct !== null ? `(${newPct.toFixed(2)}%)` : ''}`);
+  if (dauAvg !== null) parts.push(`上周均值DAU ${fmtInt(dauAvg)}`);
+  if (revenue !== null) parts.push(`月流水${money(revenue)}${revPct !== null ? `(${revPct.toFixed(2)}%)` : ''}`);
+  if (profit !== null) parts.push(`月发行利润${money(profit)}`);
+  log(`周报小结: 新增=${newUsers}(${newPct}%) DAU=${dauAvg} 流水=${revenue}(${revPct}%) 利润=${profit}`);
+  return `${CONFIG.label}的当周小结：\n-${bj.year}年${m}月：${parts.join('，')}`;
+}
+
 
 // ==================== 行构造 ====================
 function buildRibaoRow(values, n) {
@@ -451,7 +530,17 @@ async function main() {
     log(`  [留存/LTV] ${sheetName}(${sheetId}) start=${retentionStart}: 补缺失 ${cnt} 行`);
   }
   log('=== ' + CONFIG.label + ' 日报完成，推送通知 ===');
-  await sendWebhook(`✅ ${CONFIG.label}日报执行完成\n${CONFIG.label}数据表：${CONFIG.dataTableUrl}`);
+  let weeklyText = '';
+  // 周报小结：港台周五上午 / 欧美周四下午（北京时间）随日报推送一起发。
+  // WEEKLY_SUMMARY=1 强制发（补发/测试），=0 关闭。
+  const weeklyFlag = (process.env.WEEKLY_SUMMARY || '').trim();
+  const bj = bjNow();
+  const isWeeklyDay = weeklyFlag === '1' || (weeklyFlag !== '0' && bj.weekday === CONFIG.weeklyWeekday);
+  if (isWeeklyDay) {
+    try { weeklyText = '\n\n' + await buildWeeklySummary(); }
+    catch (e) { log('周报小结生成失败: ' + e.message); weeklyText = '\n\n⚠️ 当周小结生成失败：' + e.message; }
+  }
+  await sendWebhook(`✅ ${CONFIG.label}日报执行完成\n${CONFIG.label}数据表：${CONFIG.dataTableUrl}` + weeklyText);
 }
 
 // ==================== 飞书 webhook 推送 ====================
