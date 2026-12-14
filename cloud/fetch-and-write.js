@@ -184,15 +184,18 @@ function fetchMailBySender(sender, pred) {
     imap.connect();
   });
 }
-function httpsDownload(url) {
+function httpsDownload(url, timeoutMs = 25000) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: timeoutMs }, res => {
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
       const ch = []; res.on('data', c => ch.push(c)); res.on('end', () => resolve(Buffer.concat(ch)));
-    }).on('error', reject);
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error(`下载超时 ${timeoutMs}ms`)));
+    req.on('error', reject);
   });
 }
-async function fetchZips() {
+async function fetchZipOnce() {
   const matchSubj = s => s.startsWith(CONFIG.dashboardSubjectPrefix) ||
     (CONFIG.dashboardSubjectAltPrefix && s.startsWith(CONFIG.dashboardSubjectAltPrefix));
   const mail = await withRetry(() => fetchMailBySender(CONFIG.dashboardMailFrom, matchSubj), '取看板邮件', 4, 3000);
@@ -200,7 +203,23 @@ async function fetchZips() {
   const task = mail.text.match(/taskId=(\d+)/); const code = mail.text.match(/提取码[：:]\s*(\d+)/);
   if (!task || !code) throw new Error('未找到 taskId/提取码');
   const url = `https://shushuos.boltray.com/v1/ta/dashboard/daily/reportFileDownload?taskId=${task[1]}&downloadCode=${code[1]}&lang=zh-CN`;
-  return new AdmZip(await httpsDownload(url));
+  const buf = await withRetry(() => httpsDownload(url), 'ZIP 下载', 4, 5000);
+  return new AdmZip(buf);
+}
+
+// 外层整轮重试：看板 ZIP 服务器偶发连不通（ETIMEDOUT）时，隔一段时间再整轮重跑，
+// 避免一次网络抖动就让当天日报直接失败。每轮内部另有 withRetry 做秒级重试。
+const FETCH_ROUNDS = 3;
+const FETCH_ROUND_INTERVAL_MS = 3 * 60 * 1000;
+async function fetchZips() {
+  let lastErr;
+  for (let i = 1; i <= FETCH_ROUNDS; i++) {
+    try { return await fetchZipOnce(); } catch (e) {
+      lastErr = e; log(`取数据失败（第 ${i}/${FETCH_ROUNDS} 轮）: ${e.message}`);
+      if (i < FETCH_ROUNDS) { log(`等待 ${FETCH_ROUND_INTERVAL_MS / 60000} 分钟后整轮重试`); await sleep(FETCH_ROUND_INTERVAL_MS); }
+    }
+  }
+  throw lastErr;
 }
 
 // 通用重试（IMAP/HTTP 偶发失败时重试）
