@@ -4,40 +4,41 @@ on:
   workflow_dispatch:
 
 jobs:
-  diag:
+  diag-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
-      - name: DNS 解析
+      - name: 区域与连通性
         run: |
-          echo "== shushuos.boltray.com =="
-          getent ahostsv4 shushuos.boltray.com || true
-          echo "== dig =="
-          (dig +short shushuos.boltray.com A 2>/dev/null || true)
-          (dig +short shushuos.boltray.com CNAME 2>/dev/null || true)
-          echo "== 8.8.8.8 =="
-          (nslookup shushuos.boltray.com 8.8.8.8 2>/dev/null || true)
+          echo "== TCP 443 =="
+          timeout 8 bash -c "cat < /dev/null > /dev/tcp/47.236.65.103/443" && echo "TCP OK" || echo "TCP FAIL"
+          echo "== curl =="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 20 https://shushuos.boltray.com/ || echo FAIL
+          echo "== 出口 IP =="
+          curl -s --max-time 10 https://api.ipify.org || true
+          echo
 
-      - name: TCP 连通性
+  diag-windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: 连通性
+        shell: pwsh
         run: |
-          for ip in 47.236.65.103 47.84.182.129 47.236.39.123; do
-            echo "--- $ip:443 ---"
-            timeout 8 bash -c "cat < /dev/null > /dev/tcp/$ip/443" && echo "TCP OK" || echo "TCP FAIL"
-          done
+          $r = Test-NetConnection -ComputerName 47.236.65.103 -Port 443 -WarningAction SilentlyContinue
+          "TCP: " + $r.TcpTestSucceeded
+          try {
+            $resp = Invoke-WebRequest -Uri "https://shushuos.boltray.com/" -TimeoutSec 20 -UseBasicParsing
+            "HTTP: " + $resp.StatusCode
+          } catch { "HTTP FAIL: " + $_.Exception.Message }
+          "Egress: " + (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 10)
 
-      - name: HTTP 直连
+  diag-macos:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - name: 连通性
         run: |
-          echo "--- https 域名 ---"
-          curl -sS -o /dev/null -w "code=%{http_code} ip=%{remote_ip} time=%{time_total}\n" --max-time 20 https://shushuos.boltray.com/ || echo FAIL
-          echo "--- https 指定 IP ---"
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 20 --resolve shushuos.boltray.com:443:47.236.65.103 https://shushuos.boltray.com/ || echo FAIL
-
-      - name: 对照组
-        run: |
-          curl -sS -o /dev/null -w "feishu=%{http_code} time=%{time_total}\n" --max-time 15 https://open.feishu.cn/ || echo feishu_FAIL
-          curl -sS -o /dev/null -w "google=%{http_code} time=%{time_total}\n" --max-time 15 https://www.google.com/ || echo google_FAIL
-
-      - name: 路由
-        run: |
-          (which traceroute && timeout 40 traceroute -T -p 443 -m 12 47.236.65.103) || echo "traceroute 不可用"
-          (which tracepath && timeout 40 tracepath -p 443 47.236.65.103) || true
+          nc -z -w 8 47.236.65.103 443 && echo "TCP OK" || echo "TCP FAIL"
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 20 https://shushuos.boltray.com/ || echo FAIL
+          echo "Egress: $(curl -s --max-time 10 https://api.ipify.org)"
