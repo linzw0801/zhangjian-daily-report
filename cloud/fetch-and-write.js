@@ -489,16 +489,18 @@ async function main() {
         // 绝不触碰中间的公式列（AE-AH / W-Z）。无变化的格子不写，保证重复运行幂等。
         const costRange = await readRange(sheet, `${colIosCost}${ribaoRow}:${colGpCost}${ribaoRow}`);
         const costRowCells = costRange.rows[0] || [];
-        const curIos = (costRowCells[0] || {}).value;
-        const curGp = (costRowCells[1] || {}).value;
+        // 读回来是带格式的字符串（如 "$26,353"），必须归一成数字再比较，否则永不相等、每天都会重写
+        const toNum = v => { if (v === undefined || v === null) return null; const n = parseFloat(String(v).replace(/[$,%\s]/g, '')); return isNaN(n) ? null : n; };
+        const curIos = toNum((costRowCells[0] || {}).value);
+        const curGp = toNum((costRowCells[1] || {}).value);
         const changes = [];
         if (ad.iosCost !== undefined) {
           const v = Math.round(ad.iosCost);
-          if (curIos !== v) { await writeRange(sheet, `${colIosCost}${ribaoRow}:${colIosCost}${ribaoRow}`, [[v]]); changes.push(`iOS消耗 ${curIos === undefined || curIos === null || curIos === '' ? '空' : curIos}→${v}`); }
+          if (curIos !== v) { await writeRange(sheet, `${colIosCost}${ribaoRow}:${colIosCost}${ribaoRow}`, [[v]]); changes.push(`iOS消耗 ${curIos === null ? '空' : curIos}→${v}`); }
         }
         if (ad.gpCost !== undefined) {
           const v = Math.round(ad.gpCost);
-          if (curGp !== v) { await writeRange(sheet, `${colGpCost}${ribaoRow}:${colGpCost}${ribaoRow}`, [[v]]); changes.push(`GP消耗 ${curGp === undefined || curGp === null || curGp === '' ? '空' : curGp}→${v}`); }
+          if (curGp !== v) { await writeRange(sheet, `${colGpCost}${ribaoRow}:${colGpCost}${ribaoRow}`, [[v]]); changes.push(`GP消耗 ${curGp === null ? '空' : curGp}→${v}`); }
         }
         log('  日报表 广告列 ' + ribaoRow + (changes.length ? ' 消耗修正: ' + changes.join(', ') : ' 消耗列无变化'));
       }
