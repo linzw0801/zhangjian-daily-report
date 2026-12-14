@@ -4,39 +4,51 @@ on:
   workflow_dispatch:
 
 jobs:
-  proxy-test:
+  diag:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: 探测代理通道
+      - name: 是否 IP 限制（换 UA/TLS/HTTP1.1）
         run: |
-          TARGET='https://shushuos.boltray.com/'
-          ENC=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$TARGET")
+          IP=47.236.65.103
+          echo "--- TLS1.2 + HTTP1.1 + 浏览器UA ---"
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 15 \
+            --tlsv1.2 --http1.1 \
+            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" \
+            --resolve shushuos.boltray.com:443:$IP https://shushuos.boltray.com/ || echo FAIL
+          echo "--- 纯 IP 不带 SNI（期望证书错误即可证明 TCP 通）---"
+          timeout 12 openssl s_client -connect $IP:443 -servername shushuos.boltray.com </dev/null 2>&1 | head -5 || echo FAIL
+          echo "--- IPv6 ---"
+          getent ahostsv6 shushuos.boltray.com || echo "无 AAAA"
 
-          echo "=== 1. allorigins ==="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://api.allorigins.win/raw?url=$ENC" || echo FAIL
-
-          echo "=== 2. codetabs ==="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://api.codetabs.com/v1/proxy/?quest=$ENC" || echo FAIL
-
-          echo "=== 3. corsproxy.io ==="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://corsproxy.io/?$ENC" || echo FAIL
-
-          echo "=== 4. thingproxy ==="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://thingproxy.freeboard.io/fetch/$TARGET" || echo FAIL
-
-          echo "=== 5. r.jina.ai ==="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://r.jina.ai/$TARGET" || echo FAIL
-
-      - name: 同服务其他端口
+      - name: 更多代理通道
         run: |
-          for p in 80 8080 8443 4433; do
-            timeout 6 bash -c "cat < /dev/null > /dev/tcp/47.236.65.103/$p" && echo "port $p OK" || echo "port $p FAIL"
+          T='https://shushuos.boltray.com/'
+          E=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$T")
+          for u in \
+            "https://api.cors.lol/?url=$E" \
+            "https://proxy.corsfix.com/?$T" \
+            "https://corsproxy.org/?$E" \
+            "https://api.allorigins.win/raw?url=$E&charset=UTF-8" \
+            "https://whateverorigin.org/get?url=$E" \
+            "https://api.scraperapi.com?url=$E" \
+            "https://translate.google.com/translate?sl=auto&tl=en&u=$T" \
+            "https://www.textise.net/showText.aspx?strURL=$E" ; do
+            printf "%-60s " "$(echo $u | cut -c1-55)"
+            curl -sS -o /dev/null -w "%{http_code} %{time_total}\n" --max-time 20 "$u" 2>/dev/null || echo FAIL
           done
 
-      - name: 同域其他解析
+      - name: 备用主机名
         run: |
-          for h in shushuos.boltray.com www.boltray.com; do
-            echo "--- $h ---"
-            getent ahostsv4 $h | head -3
+          for h in shushuos.boltray.com shushuos-boltray.thinkingdata.cn shushuos.thinkingdata.cn \
+                   boltray-shushuos.aliyuncs.com shushuos.cn ta.thinkingdata.cn api.thinkingdata.cn; do
+            printf "%-45s " "$h"
+            getent ahostsv4 "$h" 2>/dev/null | head -1 | tr '\n' ' '
+            curl -sS -o /dev/null -w "%{http_code}\n" --max-time 8 "https://$h/" 2>/dev/null || echo "-"
           done
+
+      - name: 官方 API 是否可达
+        run: |
+          curl -sS -o /dev/null -w "ta.thinkingdata.cn=%{http_code} time=%{time_total}\n" --max-time 15 "https://ta.thinkingdata.cn/" || echo FAIL
+          curl -sS -o /dev/null -w "api.thinkingdata.cn=%{http_code} time=%{time_total}\n" --max-time 15 "https://api.thinkingdata.cn/" || echo FAIL
+          curl -sS -o /dev/null -w "receiver=%{http_code}\n" --max-time 15 "https://receiver.thinkingdata.cn/" || echo FAIL
