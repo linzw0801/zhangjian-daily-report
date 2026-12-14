@@ -4,41 +4,39 @@ on:
   workflow_dispatch:
 
 jobs:
-  diag-linux:
+  proxy-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
-      - name: 区域与连通性
+      - name: 探测代理通道
         run: |
-          echo "== TCP 443 =="
-          timeout 8 bash -c "cat < /dev/null > /dev/tcp/47.236.65.103/443" && echo "TCP OK" || echo "TCP FAIL"
-          echo "== curl =="
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 20 https://shushuos.boltray.com/ || echo FAIL
-          echo "== 出口 IP =="
-          curl -s --max-time 10 https://api.ipify.org || true
-          echo
+          TARGET='https://shushuos.boltray.com/'
+          ENC=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$TARGET")
 
-  diag-windows:
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - name: 连通性
-        shell: pwsh
-        run: |
-          $r = Test-NetConnection -ComputerName 47.236.65.103 -Port 443 -WarningAction SilentlyContinue
-          "TCP: " + $r.TcpTestSucceeded
-          try {
-            $resp = Invoke-WebRequest -Uri "https://shushuos.boltray.com/" -TimeoutSec 20 -UseBasicParsing
-            "HTTP: " + $resp.StatusCode
-          } catch { "HTTP FAIL: " + $_.Exception.Message }
-          "Egress: " + (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 10)
+          echo "=== 1. allorigins ==="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://api.allorigins.win/raw?url=$ENC" || echo FAIL
 
-  diag-macos:
-    runs-on: macos-latest
-    timeout-minutes: 8
-    steps:
-      - name: 连通性
+          echo "=== 2. codetabs ==="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://api.codetabs.com/v1/proxy/?quest=$ENC" || echo FAIL
+
+          echo "=== 3. corsproxy.io ==="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://corsproxy.io/?$ENC" || echo FAIL
+
+          echo "=== 4. thingproxy ==="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://thingproxy.freeboard.io/fetch/$TARGET" || echo FAIL
+
+          echo "=== 5. r.jina.ai ==="
+          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 25 "https://r.jina.ai/$TARGET" || echo FAIL
+
+      - name: 同服务其他端口
         run: |
-          nc -z -w 8 47.236.65.103 443 && echo "TCP OK" || echo "TCP FAIL"
-          curl -sS -o /dev/null -w "code=%{http_code} time=%{time_total}\n" --max-time 20 https://shushuos.boltray.com/ || echo FAIL
-          echo "Egress: $(curl -s --max-time 10 https://api.ipify.org)"
+          for p in 80 8080 8443 4433; do
+            timeout 6 bash -c "cat < /dev/null > /dev/tcp/47.236.65.103/$p" && echo "port $p OK" || echo "port $p FAIL"
+          done
+
+      - name: 同域其他解析
+        run: |
+          for h in shushuos.boltray.com www.boltray.com; do
+            echo "--- $h ---"
+            getent ahostsv4 $h | head -3
+          done
